@@ -10,7 +10,7 @@ A small command-line tool that downloads SAR imagery (`.tif`) and metadata (`.js
 - Filter by file extension (`.tif` and `.json` by default, or any extension, or everything)
 - Parallel downloads (`--workers`)
 - Re-runs pick up where they left off: files already downloaded at the right size are skipped
-- Interrupted downloads never leave broken files (they are written to `*.part` and renamed when complete)
+- Interrupted downloads never leave broken files (each file only gets its final name once it is complete); press Ctrl+C at any time and re-run to resume
 - `--dry-run` shows what would be downloaded and the total size
 - Prefixes copied from the browser work as-is (`ad%20hoc` and `ad hoc` are both accepted)
 

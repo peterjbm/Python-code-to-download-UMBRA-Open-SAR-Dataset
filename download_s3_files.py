@@ -17,6 +17,7 @@ Examples:
 import argparse
 import logging
 import os
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import unquote
@@ -32,6 +33,7 @@ DEFAULT_PREFIX = (
     "432eb431-9fc0-4db6-a945-e48498869b98/2024-02-23-04-37-05_UMBRA-04/"
 )
 DEFAULT_EXTENSIONS = (".tif", ".json")
+TRANSFER_THREADS = 10  # boto3's default concurrency for a single multipart download
 
 log = logging.getLogger("umbra-downloader")
 
@@ -40,7 +42,8 @@ def make_client(max_workers):
     """Create an unsigned S3 client sized for the given number of threads."""
     config = Config(
         signature_version=UNSIGNED,
-        max_pool_connections=max(10, max_workers),
+        # Each file download uses up to TRANSFER_THREADS connections for multipart transfers.
+        max_pool_connections=max_workers * TRANSFER_THREADS + 2,
         retries={"max_attempts": 5, "mode": "adaptive"},
     )
     return boto3.client("s3", config=config)
@@ -73,15 +76,25 @@ def local_path_for(key, output_dir):
     return path
 
 
+def remove_stale_temp_files(path):
+    """Delete temp files ("<name>.<8 random chars>") left by a previously interrupted download."""
+    directory, name = os.path.split(path)
+    pattern = re.compile(re.escape(name) + r"\.[0-9A-Za-z]{8}$")
+    for entry in os.listdir(directory):
+        if pattern.match(entry):
+            os.remove(os.path.join(directory, entry))
+
+
 def download_one(client, bucket, key, size, output_dir, overwrite):
     """Download one object. Returns 'downloaded' or 'skipped'."""
     path = local_path_for(key, output_dir)
     if not overwrite and os.path.isfile(path) and os.path.getsize(path) == size:
         return "skipped"
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp_path = path + ".part"
-    client.download_file(bucket, key, tmp_path)
-    os.replace(tmp_path, path)  # only finished files get the final name
+    remove_stale_temp_files(path)
+    # boto3 writes to a temporary "<name>.<random>" file and renames it only once the
+    # transfer completes, so an interrupted download never leaves a truncated file behind.
+    client.download_file(bucket, key, path)
     return "downloaded"
 
 
@@ -163,7 +176,8 @@ def main(argv=None):
         return 0
 
     counts = {"downloaded": 0, "skipped": 0, "failed": 0}
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+    pool = ThreadPoolExecutor(max_workers=args.workers)
+    try:
         futures = {
             pool.submit(
                 download_one, client, args.bucket, key, size, args.output, args.overwrite
@@ -180,6 +194,17 @@ def main(argv=None):
                 continue
             counts[result] += 1
             log.info("[%d/%d] %-10s %s", i, len(objects), result, key)
+    except KeyboardInterrupt:
+        # Worker threads can't be interrupted mid-transfer, so exit immediately instead of
+        # waiting for in-flight downloads. Only fully downloaded files have their final
+        # name, so the next run re-downloads the rest and cleans up the temp files.
+        log.warning(
+            "\nInterrupted: %d downloaded, %d skipped. Run the same command again to resume.",
+            counts["downloaded"], counts["skipped"],
+        )
+        logging.shutdown()
+        os._exit(130)
+    pool.shutdown()
 
     log.info(
         "Done: %d downloaded, %d skipped (already present), %d failed. Files are in %s",

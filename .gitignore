@@ -1,5 +1,4 @@
 Data/
-*.part
 __pycache__/
 *.pyc
 .venv/
