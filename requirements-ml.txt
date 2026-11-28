@@ -1,0 +1,7 @@
+# data & detection (sar_aircraft: scenes/sicd_io/detect/chips)
+boto3>=1.26
+sarpy>=1.3.58
+numpy>=1.24
+scipy>=1.10
+pandas>=2.0
+matplotlib>=3.7
