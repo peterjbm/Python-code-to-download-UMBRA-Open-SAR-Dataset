@@ -12,6 +12,13 @@ Examples:
 
     # Download only metadata, using 8 parallel workers
     python download_s3_files.py --prefix "sar-data/tasks/" --ext .json --workers 8
+
+    # Download specific product types from several folders at once
+    python download_s3_files.py --type GEC SICD METADATA \
+        --prefix "sar-data/tasks/Bingham Copper Mine/" "sar-data/tasks/ad hoc/Bhopal_India/"
+
+    # Read folders from a text file (one per line) and mix product types with extensions
+    python download_s3_files.py --prefix-file prefixes.txt --type CSI --ext .json
 """
 
 import argparse
@@ -33,6 +40,18 @@ DEFAULT_PREFIX = (
     "432eb431-9fc0-4db6-a945-e48498869b98/2024-02-23-04-37-05_UMBRA-04/"
 )
 DEFAULT_EXTENSIONS = (".tif", ".json")
+
+# Umbra product types and the filename endings that identify them.
+PRODUCT_TYPES = {
+    "GEC": ("_gec.tif",),            # Geocoded Ellipsoid Corrected GeoTIFF
+    "CSI": ("_csi.tif",),            # Color Sub-aperture Image GeoTIFF
+    "SICD": ("_sicd.nitf",),         # Sensor Independent Complex Data
+    "SIDD": ("_sidd.nitf",),         # Sensor Independent Derived Data
+    "CSI-SIDD": ("_csi-sidd.nitf",), # CSI in SIDD (NITF) format
+    "CPHD": (".cphd",),              # Compensated Phase History Data
+    "METADATA": ("_metadata.json",), # Umbra collect metadata
+    "STAC": (".stac.v2.json", "_stac-metadata.json"),  # STAC item metadata
+}
 TRANSFER_THREADS = 10  # boto3's default concurrency for a single multipart download
 
 log = logging.getLogger("umbra-downloader")
@@ -52,6 +71,37 @@ def make_client(max_workers):
 def normalize_prefix(prefix):
     """Accept prefixes copied from the browser (e.g. 'ad%20hoc') as well as raw keys."""
     return unquote(prefix).lstrip("/")
+
+
+def build_suffixes(exts, types):
+    """Combine --ext and --type into the filename endings to match (empty = match all)."""
+    if exts is None and not types:
+        exts = list(DEFAULT_EXTENSIONS)
+    suffixes = []
+    for e in exts or []:
+        e = e.lower()
+        suffixes.append(e if e.startswith(".") else "." + e)
+    for t in types or []:
+        suffixes.extend(PRODUCT_TYPES[t])
+    if exts == []:  # bare --ext means "everything"
+        return ()
+    return tuple(dict.fromkeys(suffixes))
+
+
+def product_type_of(key):
+    """Best-effort label for a file, used in the dry-run summary."""
+    name = key.lower()
+    for label, endings in PRODUCT_TYPES.items():
+        if name.endswith(endings):
+            return label
+    ext = os.path.splitext(name)[1]
+    return ext or "(no extension)"
+
+
+def read_prefix_file(path):
+    """Read prefixes from a text file: one per line, blank lines and # comments ignored."""
+    with open(path, encoding="utf-8") as fh:
+        return [line.strip() for line in fh if line.strip() and not line.lstrip().startswith("#")]
 
 
 def iter_objects(client, bucket, prefix, extensions):
@@ -113,8 +163,15 @@ def parse_args(argv=None):
     parser.add_argument("--bucket", default=DEFAULT_BUCKET, help="S3 bucket name")
     parser.add_argument(
         "--prefix",
-        default=DEFAULT_PREFIX,
-        help="S3 key prefix (folder) to download. Spaces may be written as-is or as %%20.",
+        nargs="+",
+        help="One or more S3 key prefixes (folders) to download. Spaces may be written "
+        "as-is or as %%20. Defaults to an example collect if neither --prefix nor "
+        "--prefix-file is given.",
+    )
+    parser.add_argument(
+        "--prefix-file",
+        metavar="FILE",
+        help="Text file with one prefix per line (blank lines and # comments ignored)",
     )
     parser.add_argument(
         "-o", "--output", default="Data", help="Local directory to save files into"
@@ -122,8 +179,19 @@ def parse_args(argv=None):
     parser.add_argument(
         "--ext",
         nargs="*",
-        default=list(DEFAULT_EXTENSIONS),
-        help="File extensions to download. Pass --ext with no values to download everything.",
+        default=None,
+        help="File extensions to download, e.g. --ext .tif .nitf. Pass --ext with no values "
+        "to download everything. Default: .tif .json (unless --type is given)",
+    )
+    type_names = {t.lower(): t for t in PRODUCT_TYPES}
+    parser.add_argument(
+        "-t", "--type",
+        nargs="+",
+        type=lambda v: type_names.get(v.lower(), v),
+        choices=list(PRODUCT_TYPES),
+        metavar="TYPE",
+        help="Umbra product types to download (case-insensitive): "
+        + ", ".join(PRODUCT_TYPES) + ". Can be combined with --ext; files matching either are downloaded.",
     )
     parser.add_argument(
         "-w", "--workers", type=int, default=4, help="Number of parallel downloads"
@@ -140,6 +208,17 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be at least 1")
+    prefixes = list(args.prefix or [])
+    if args.prefix_file:
+        try:
+            prefixes += read_prefix_file(args.prefix_file)
+        except OSError as exc:
+            parser.error(f"cannot read --prefix-file: {exc}")
+    if not prefixes:
+        if args.prefix_file:
+            parser.error(f"no prefixes found in {args.prefix_file}")
+        prefixes = [DEFAULT_PREFIX]
+    args.prefixes = list(dict.fromkeys(normalize_prefix(p) for p in prefixes))
     return args
 
 
@@ -150,21 +229,25 @@ def main(argv=None):
         format="%(message)s",
     )
 
-    prefix = normalize_prefix(args.prefix)
-    extensions = tuple(e.lower() if e.startswith(".") else "." + e.lower() for e in args.ext)
+    suffixes = build_suffixes(args.ext, args.type)
     client = make_client(args.workers)
 
-    try:
-        objects = list(iter_objects(client, args.bucket, prefix, extensions))
-    except (BotoCoreError, ClientError) as exc:
-        log.error("Failed to list s3://%s/%s: %s", args.bucket, prefix, exc)
-        return 2
+    found = {}  # key -> size; a dict also de-duplicates overlapping prefixes
+    for prefix in args.prefixes:
+        try:
+            matches = list(iter_objects(client, args.bucket, prefix, suffixes))
+        except (BotoCoreError, ClientError) as exc:
+            log.error("Failed to list s3://%s/%s: %s", args.bucket, prefix, exc)
+            return 2
+        if not matches:
+            log.warning("No matching files under s3://%s/%s", args.bucket, prefix)
+        elif len(args.prefixes) > 1:
+            log.info("%5d file(s)  %s", len(matches), prefix)
+        found.update(matches)
+    objects = list(found.items())
 
     if not objects:
-        log.warning(
-            "No matching files found under s3://%s/%s (extensions: %s)",
-            args.bucket, prefix, ", ".join(extensions) or "any",
-        )
+        log.warning("Nothing to download (matching: %s)", ", ".join(suffixes) or "any file")
         return 1
 
     total_bytes = sum(size for _, size in objects)
@@ -173,6 +256,14 @@ def main(argv=None):
     if args.dry_run:
         for key, size in objects:
             print(f"{human_size(size):>10}  {key}")
+        summary = {}
+        for key, size in objects:
+            entry = summary.setdefault(product_type_of(key), [0, 0])
+            entry[0] += 1
+            entry[1] += size
+        print("\nBy type:")
+        for label, (n, size) in sorted(summary.items(), key=lambda kv: -kv[1][1]):
+            print(f"  {label:<16}{n:>6} file(s)  {human_size(size):>10}")
         return 0
 
     counts = {"downloaded": 0, "skipped": 0, "failed": 0}
