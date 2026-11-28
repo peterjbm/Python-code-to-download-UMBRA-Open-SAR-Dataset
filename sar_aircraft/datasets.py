@@ -45,10 +45,10 @@ def class_names(job: str) -> list[str]:
 # tables
 # --------------------------------------------------------------------------------------------
 def resolve_labels(labels: pd.DataFrame) -> pd.DataFrame:
-    """One row per chip: human beats weak, then higher confidence."""
+    """One row per chip: human beats cluster beats weak, then higher confidence."""
     lab = labels.copy()
     lab["label_source"] = lab.get("label_source", "weak").fillna("weak").astype(str).str.strip().str.lower()
-    lab["_prio"] = (lab["label_source"] == "human").astype(int)
+    lab["_prio"] = lab["label_source"].map({"human": 2, "cluster": 1}).fillna(0).astype(int)
     lab["_conf"] = pd.to_numeric(lab.get("confidence", np.nan), errors="coerce").fillna(0.0)
     lab = lab.sort_values(["chip_id", "_prio", "_conf"], ascending=[True, False, False])
     return lab.drop_duplicates("chip_id", keep="first").drop(columns=["_prio", "_conf"])

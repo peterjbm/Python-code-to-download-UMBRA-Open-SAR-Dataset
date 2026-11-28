@@ -178,6 +178,19 @@ python -m sar_aircraft.review import ~/Downloads/labels.csv
 python -m sar_aircraft.pipeline --stages train --models gbm cnn
 ```
 
+**Label faster with clustering.** `python -m sar_aircraft.cluster` groups all chips (including the
+unlabeled ones) by their SLC features, normalised within each scene so that clusters reflect target
+type rather than which collect a chip came from. Open `work/reports/clusters.html`, mark each cluster
+*Aircraft*, *Not aircraft* or *Mixed*, export, and import:
+
+```bash
+python -m sar_aircraft.cluster import ~/Downloads/cluster_labels.csv
+```
+
+Only each cluster's most typical members (70% closest to its centre) are labeled, with
+`label_source=cluster`; mixed clusters are skipped and human chip labels are never overwritten.
+Evaluation reports cluster-labeled chips separately.
+
 ## Support
 
 If you run into a problem or have a question, open an issue on this repository.

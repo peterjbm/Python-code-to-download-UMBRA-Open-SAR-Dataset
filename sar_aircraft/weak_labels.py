@@ -208,8 +208,9 @@ def read_labels(path: Path | str = None) -> pd.DataFrame:
 def merge_labels(existing: pd.DataFrame, new: pd.DataFrame, *, override_human: bool = False) -> pd.DataFrame:
     """Merge ``new`` rows into ``existing`` keyed by chip_id.
 
-    Rows in ``existing`` with label_source == 'human' are kept unless ``override_human`` (used by
-    the human import, where newer human decisions replace older ones). Human rows keep their
+    Rows in ``existing`` from a person (label_source 'human', or 'cluster' = a person's decision
+    for a whole cluster) are kept unless ``override_human`` (used by the human import, where newer
+    human decisions replace older ones). Human rows keep their
     length/width measurements from the existing table if the new row lacks them.
     """
     existing = existing[LABEL_COLUMNS].copy() if len(existing) else pd.DataFrame(columns=LABEL_COLUMNS)
@@ -222,7 +223,7 @@ def merge_labels(existing: pd.DataFrame, new: pd.DataFrame, *, override_human: b
         if override_human:
             replace = nw.index
         else:
-            human = set(ex.index[ex["label_source"] == "human"])
+            human = set(ex.index[ex["label_source"].isin(["human", "cluster"])])
             replace = [c for c in nw.index if c not in human]
         nw = nw.loc[list(replace)]
         both = nw.index.intersection(ex.index)

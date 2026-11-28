@@ -69,6 +69,12 @@ class CFARConfig:
     nms_sep_m: float = 15.0
     max_detections: int = 3000
     invalid_margin_m: float = 10.0  # drop blobs within this distance of zero-fill / edges
+    # Umbra scenes have a faint (not zero) margin outside the illuminated area; its sharp edge
+    # looks like a target. Areas this far below the scene median (smoothed over faint_smooth_m)
+    # that connect to the image border / zero-fill are treated as invalid. Set to 0 to disable.
+    faint_db: float = 20.0
+    faint_smooth_m: float = 30.0
+    faint_margin_m: float = 30.0  # also drop detections this close to that faint margin
     border_m: float = 0.0          # drop detections closer than this to the image edge
     strip_pixels: int = 32_000_000  # complex samples read per strip (~256 MB)
 
@@ -276,6 +282,26 @@ def detect_scene(scene, cfg: CFARConfig | None = None, progress=False) -> Detect
             scene.close()
 
 
+def faint_margin(P, valid, pr, pc, faint_db, smooth_m):
+    """Mask of very faint areas connected to the image border or zero-fill.
+
+    Requiring the connection keeps dark areas *inside* the scene (aprons, runways, water),
+    where aircraft are, from being masked.
+    """
+    if not valid.any():
+        return np.zeros_like(valid)
+    size = (max(1, int(round(smooth_m / pr))), max(1, int(round(smooth_m / pc))))
+    Ps = ndimage.uniform_filter(np.where(valid, P, 0).astype(np.float32), size)
+    low = (Ps < np.median(P[valid]) * 10 ** (-faint_db / 10)) | ~valid
+    lab, n = ndimage.label(low)
+    if n == 0:
+        return np.zeros_like(valid)
+    edge = np.zeros(n + 1, bool)
+    edge[np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1], lab[~valid]]))] = True
+    edge[0] = False
+    return edge[lab] & valid
+
+
 def _detect(scene, cfg, progress):
     t = {}
     t0 = time.time()
@@ -287,6 +313,12 @@ def _detect(scene, cfg, progress):
 
     t1 = time.time()
     valid = P > 0
+    if cfg.faint_db > 0:
+        faint = faint_margin(P, valid, pr, pc, cfg.faint_db, cfg.faint_smooth_m)
+        if faint.any() and cfg.faint_margin_m > 0:
+            # smoothing pulls the mask edge inward; the bright edge itself lies ~15-25 m further in
+            faint = ndimage.distance_transform_edt(~faint, sampling=(pr, pc)) < cfg.faint_margin_m
+        valid &= ~faint
     # erode valid area so blobs touching zero-fill edges are dropped
     erode = max(1, int(round(cfg.invalid_margin_m / max(pr, pc))))
     valid_core = ndimage.binary_erosion(valid, iterations=erode, border_value=0)

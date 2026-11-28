@@ -6,6 +6,7 @@ Stages, run in order (pick a subset with --stages):
   chips     CFAR detection + 128x128 complex chip extraction -> work/chips/manifest.csv
   label     rule-based weak labels -> work/chips/labels.csv (human labels are kept)
   review    build work/reports/review.html for human labeling
+  cluster   cluster all chips (unsupervised) -> work/reports/clusters.html for labeling groups
   train     train + cross-validate (leave-one-scene-out) and write metrics reports
 
 Examples:
@@ -24,9 +25,9 @@ import logging
 import sys
 import time
 
-from sar_aircraft import chips, review, scenes, train, weak_labels
+from sar_aircraft import chips, cluster, review, scenes, train, weak_labels
 
-STAGES = ["download", "chips", "label", "review", "train"]
+STAGES = ["download", "chips", "label", "review", "cluster", "train"]
 JOBS = ["is_aircraft", "size_class"]
 
 log = logging.getLogger("sar_aircraft.pipeline")
@@ -55,6 +56,7 @@ def main(argv=None):
     ap.add_argument("--models", nargs="+", choices=["gbm", "cnn"], default=["gbm"])
     ap.add_argument("--epochs", type=int, default=40, help="CNN epochs")
     ap.add_argument("--review-limit", type=int, default=600)
+    ap.add_argument("--clusters", type=int, default=20, help="number of clusters")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -69,6 +71,8 @@ def main(argv=None):
         _run("label", weak_labels.main, ["--montage"])
     if "review" in args.stages:
         _run("review", review.main, ["--limit", str(args.review_limit)])
+    if "cluster" in args.stages:
+        _run("cluster", cluster.main, ["--k", str(args.clusters)])
     if "train" in args.stages:
         for job in args.jobs:
             for model in args.models:

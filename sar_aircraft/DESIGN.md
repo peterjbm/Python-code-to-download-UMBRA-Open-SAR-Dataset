@@ -36,6 +36,7 @@ sar_aircraft/
   geometry.py          target shape measurements (length/width/etc)       [labeling agent]
   weak_labels.py       rule-based weak labels                             [labeling agent]
   review.py            HTML review sheet + label import                   [labeling agent]
+  cluster.py           unsupervised clustering + cluster-level labeling   [coordinator]
   features.py          SLC features: amplitude, sub-aperture, handcrafted [model agent]
   datasets.py          torch Dataset over manifest                        [model agent]
   models.py            baseline (gradient boosting) + small CNN           [model agent]
@@ -70,7 +71,9 @@ The labeling agent adds columns via a **separate** file, never by rewriting the 
 `work/chips/labels.csv`: `chip_id, is_aircraft, size_class, length_m, width_m, label_source, confidence`
 - `is_aircraft` ∈ {`aircraft`, `non_aircraft`, `unknown`}
 - `size_class` ∈ {`small`, `medium`, `large`, ``} (empty if not aircraft)
-- `label_source` ∈ {`weak`, `human`} — human labels always override weak ones.
+- `label_source` ∈ {`weak`, `cluster`, `human`} — priority human > cluster > weak. `cluster` labels come
+  from a person labeling a whole cluster in `cluster.py` (applied to its core members, confidence 0.7);
+  re-running weak labeling never overwrites `cluster` or `human` rows.
 
 ## Shared constants (`config.py`)
 
