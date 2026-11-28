@@ -145,6 +145,39 @@ Copy the path after the bucket name and pass it as `--prefix`.
 - `1`: no matching files, or at least one download failed
 - `2`: the bucket or prefix could not be listed
 
+## Aircraft classification from SLC imagery (experimental)
+
+The `sar_aircraft/` package builds on the downloader to train aircraft classifiers on Umbra
+SLC (SICD) scenes over airports. See [`sar_aircraft/DESIGN.md`](sar_aircraft/DESIGN.md) for the design.
+
+```bash
+pip install -r requirements-ml.txt
+python -m sar_aircraft.pipeline --scenes incheon boneyard_az dfw --models gbm cnn
+```
+
+| Stage | Module | Output |
+| --- | --- | --- |
+| Download airport SICD scenes | `scenes.py` | `work/sicd/` |
+| CFAR detection + 128x128 complex chips | `detect.py`, `chips.py` | `work/chips/manifest.csv`, quicklook PNGs |
+| Weak (rule-based) labels | `geometry.py`, `weak_labels.py` | `work/chips/labels.csv` |
+| Human review sheet | `review.py` | `work/reports/review.html` |
+| Features, training, evaluation | `features.py`, `models.py`, `train.py`, `evaluate.py` | `work/models/`, `work/reports/` |
+
+Two jobs: **is_aircraft** (aircraft vs non-aircraft) and **size_class** (small / medium / large).
+Features use the complex SLC: azimuth/range sub-aperture decomposition captures the anisotropic
+scattering of man-made targets. Models: gradient boosting on handcrafted features and a ~99k-parameter
+CNN; both train on CPU in minutes, evaluated with leave-one-scene-out cross-validation.
+
+**Labels matter.** The Umbra catalog has no aircraft annotations, so labels start as weak heuristics
+(by eye, fewer than half of weak "aircraft" chips are real aircraft). Metrics on weak labels measure
+agreement with the heuristic, not accuracy. To get real numbers, label chips in `review.html`, export
+the CSV, then:
+
+```bash
+python -m sar_aircraft.review import ~/Downloads/labels.csv
+python -m sar_aircraft.pipeline --stages train --models gbm cnn
+```
+
 ## Support
 
 If you run into a problem or have a question, open an issue on this repository.

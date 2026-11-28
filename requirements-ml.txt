@@ -5,3 +5,10 @@ numpy>=1.24
 scipy>=1.10
 pandas>=2.0
 matplotlib>=3.7
+# model & training (sar_aircraft: features/datasets/models/train/evaluate)
+# CPU-only torch: pip install torch --index-url https://download.pytorch.org/whl/cpu (PyPI wheel also works)
+torch>=2.2
+scikit-learn>=1.3
+joblib>=1.3
+threadpoolctl>=3.1
+pytest>=7
